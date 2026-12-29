@@ -52,12 +52,24 @@ def controleer(browser):
         # Deze handelingen komen uit jouw Playwright-opname.
         # Kies rechtstreeks het keuzerondje, niet het onderliggende SVG-icoon.
         page.get_by_role('radio', name='Persoonlijk aanvragen (').check()
-        verder = page.get_by_role('button', name='Ga verder naar stap')
-        for _ in range(3):
-            verder.click()
-        page.get_by_role('radio', name='Nee').check()
-        for _ in range(2):
-            verder.click()
+        # Wacht op de unieke knop voor iedere afzonderlijke stap. Een generieke
+        # knop kan bij een trage overgang nog naar de vorige stap verwijzen.
+        def volgende(nummer):
+            knop = page.get_by_role('button', name=re.compile(
+                rf'^Ga verder naar stap\s+{nummer}\s*$', re.I))
+            expect(knop).to_be_visible(timeout=45000)
+            expect(knop).to_be_enabled(timeout=45000)
+            knop.click(timeout=45000)
+            print(f'Navigatie: knop naar stap {nummer} aangeklikt.', flush=True)
+
+        for nummer in (2, 3, 4):
+            volgende(nummer)
+        nee = page.get_by_role('radio', name='Nee', exact=True)
+        expect(nee).to_be_visible(timeout=45000)
+        nee.check(timeout=45000)
+        print('Keuzerondje Nee geselecteerd.', flush=True)
+        for nummer in (5, 6):
+            volgende(nummer)
         page.get_by_role('button', name='Stadskantoor Wolvenhoek 1,').click()
         # STOP bij stap 6. Er wordt nooit naar stap 7 doorgeklikt.
         page.get_by_text('Stap 6 - Locatie, datum en tijd', exact=False).wait_for(state='visible', timeout=30000)
@@ -77,6 +89,23 @@ def controleer(browser):
         if veld.input_value() != datumtekst:
             raise ValueError('Datum veranderde tijdens uitlezen; volgende controle opnieuw proberen.')
         return dag, gevonden[0], datumtekst
+    except Exception:
+        # Alleen niet-gevoelige structurele informatie in de openbare Actions-log.
+        # Geen HTML, cookies, URL-querystrings, persoonsgegevens of screenshots.
+        try:
+            info = page.evaluate(r"""() => {
+                const visible = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+                const headings = [...document.querySelectorAll('h1,h2,h3,h4,[role=heading]')].filter(visible);
+                const buttons = [...document.querySelectorAll('button,[role=button]')].filter(visible);
+                const steps = headings.flatMap(e => (e.innerText || '').match(/Stap\s+\d+/gi) || []);
+                const next = buttons.flatMap(e => (e.innerText || e.getAttribute('aria-label') || '').match(/Ga verder naar stap\s+\d+/gi) || []);
+                const radios = [...document.querySelectorAll('input[type=radio],[role=radio]')].filter(visible).length;
+                return {zichtbare_stappen: steps, vervolgknoppen: next, aantal_zichtbare_keuzerondjes: radios};
+            }""")
+            print('DIAGNOSE: ' + json.dumps(info, ensure_ascii=False), flush=True)
+        except Exception:
+            print('DIAGNOSE: pagina niet meer uitleesbaar.', flush=True)
+        raise
     finally:
         context.close()
 
